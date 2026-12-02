@@ -1,0 +1,152 @@
+import processing.video.*;
+import gab.opencv.*;
+import processing.serial.*;
+
+Capture cam;
+OpenCV opencv;
+Serial port;
+PImage mask;
+
+int targetHue = 0;          // 0 = pure red (wraps around at 255)
+int hueTolerance = 18;      // how far from targetHue still counts
+int minSaturation = 100;    // lower = accepts duller reds
+int minBrightness = 35;     // lower = accepts darker/deeper reds
+
+
+float minBlobArea = 800;    // ignore blobs smaller than this (pixels)
+int holdMillis = 2000;      // stay ON this long after the last red was seen
+int confirmFrames = 3;      // red must appear this many frames in a row to turn ON
+int heartbeatMillis = 500;  // resend current state this often
+
+boolean outputOn = false;
+int seenFrames = 0;
+int lastSeenTime = 0;
+int lastSendTime = 0;
+
+void setup() {
+  size(640, 480);
+
+  println(Serial.list());
+  if (Serial.list().length > 0) {
+    port = new Serial(this, Serial.list()[0], 9600);  // change [0] if needed
+    delay(2000);  // Uno resets when the port opens
+  } else {
+    println("No serial port found - running without Arduino");
+  }
+
+  cam = new Capture(this, 640, 480);
+  cam.start();
+  opencv = new OpenCV(this, 640, 480);
+  mask = createImage(640, 480, RGB);
+}
+
+void captureEvent(Capture c) {
+  c.read();
+}
+
+void draw() {
+  if (cam.width == 0) return;
+
+  cam.loadPixels();
+  mask.loadPixels();
+  colorMode(HSB, 255);
+  for (int i = 0; i < cam.pixels.length; i++) {
+    color c = cam.pixels[i];
+    float dh = abs(hue(c) - targetHue);
+    dh = min(dh, 255 - dh);   // handles red wrapping around the hue scale
+    boolean isRed = dh < hueTolerance
+                    && saturation(c) > minSaturation
+                    && brightness(c) > minBrightness;
+    mask.pixels[i] = isRed ? color(255) : color(0);
+  }
+  colorMode(RGB, 255);
+  mask.updatePixels();
+
+  opencv.loadImage(mask);
+  opencv.gray();
+  opencv.threshold(127);
+  opencv.dilate();
+  opencv.dilate();
+  opencv.erode();
+  opencv.erode();
+  opencv.erode();
+
+  image(cam, 0, 0);
+
+  boolean blobFound = false;
+  noFill();
+  stroke(0, 255, 0);
+  strokeWeight(3);
+  for (Contour contour : opencv.findContours()) {
+    if (contour.area() > minBlobArea) {
+      blobFound = true;
+      java.awt.Rectangle r = contour.getBoundingBox();
+      rect(r.x, r.y, r.width, r.height);
+    }
+  }
+
+  int now = millis();
+  if (blobFound) {
+    seenFrames++;
+    lastSeenTime = now;
+  } else {
+    seenFrames = 0;
+  }
+
+  if (!outputOn && seenFrames >= confirmFrames) {
+    outputOn = true;
+    sendState();
+  } else if (outputOn && now - lastSeenTime > holdMillis) {
+    outputOn = false;
+    sendState();
+  }
+
+  // Heartbeat: keeps Arduino in sync even if a byte gets lost
+  if (now - lastSendTime > heartbeatMillis) {
+    sendState();
+  }
+
+  // 4) On-screen status
+  image(mask, 480, 0, 160, 120);
+  noStroke();
+  fill(outputOn ? color(0, 200, 0) : color(200, 0, 0));
+  rect(0, 0, 150, 28);
+  fill(255);
+  text(outputOn ? "OUTPUT ON" : "OUTPUT OFF", 10, 19);
+}
+
+void sendState() {
+  if (port != null) {
+    port.write(outputOn ? '1' : '0');
+  }
+  lastSendTime = millis();
+}
+
+// Click on the red suit to auto-tune to that exact red
+void mousePressed() {
+  if (mouseX >= 0 && mouseX < width && mouseY >= 0 && mouseY < height) {
+    cam.loadPixels();
+    color c = cam.pixels[mouseY * cam.width + mouseX];
+    colorMode(HSB, 255);
+    targetHue = int(hue(c));
+    minSaturation = int(saturation(c) * 0.6);
+    minBrightness = int(brightness(c) * 0.5);
+    colorMode(RGB, 255);
+    println("Picked -> hue: " + targetHue + "  minSat: " + minSaturation
+            + "  minBright: " + minBrightness);
+  }
+}
+
+// UP/DOWN = saturation, LEFT/RIGHT = hue tolerance,
+// B/V = brightness min up/down, H/G = hold time up/down
+void keyPressed() {
+  if (keyCode == UP)    minSaturation = min(255, minSaturation + 5);
+  if (keyCode == DOWN)  minSaturation = max(0, minSaturation - 5);
+  if (keyCode == RIGHT) hueTolerance = min(60, hueTolerance + 2);
+  if (keyCode == LEFT)  hueTolerance = max(1, hueTolerance - 2);
+  if (key == 'b') minBrightness = min(255, minBrightness + 5);
+  if (key == 'v') minBrightness = max(0, minBrightness - 5);
+  if (key == 'h') holdMillis += 250;
+  if (key == 'g') holdMillis = max(0, holdMillis - 250);
+  println("sat: " + minSaturation + "  hueTol: " + hueTolerance
+          + "  bright: " + minBrightness + "  hold: " + holdMillis + "ms");
