@@ -1,0 +1,155 @@
+// Christmas blob alarm (needs a PASSIVE buzzer)
+// Nothing detected: white LEDs flicker like a fireplace.
+// Red detected: whites turn off, reds flash, and Jingle Bells plays.
+
+const int RED_PINS[] = {13, 11, 7, 5, 3};
+const int WHITE_PINS[] = {12, 10, 6, 4};
+const int RED_COUNT = 5;
+const int WHITE_COUNT = 4;
+const int BUZZER_PIN = 8;
+
+const int EIGHTH_MS = 150;
+const unsigned long HOLD_MS = 1000;
+const unsigned long FLASH_MS = 200;// reds are on this long, then off this long
+
+// Fireplace settings
+const int FIRE_MIN = 60;
+const int FIRE_MAX = 255;
+const unsigned long FIRE_STEP_MS = 20;
+const unsigned long PWM_PERIOD_US = 5000;
+
+// Note frequencies in Hz
+const int C5 = 523;
+const int D5 = 587;
+const int E5 = 659;
+const int F5 = 698;
+const int G5 = 784;
+
+// Jingle Bells chorus, one bar per group
+const int MELODY[] = {
+  E5, E5, E5,      E5, E5, E5,          E5, G5, C5, D5,   E5,
+  F5, F5, F5, F5,  F5, E5, E5, E5, E5,  E5, D5, D5, E5,   D5, G5,
+  E5, E5, E5,      E5, E5, E5,          E5, G5, C5, D5,   E5,
+  F5, F5, F5, F5,  F5, E5, E5, E5, E5,  G5, G5, F5, D5,   C5
+};
+
+// Note lengths in eighth notes: 1 = eighth, 2 = quarter, 4 = half, 8 = whole
+const byte LENGTHS[] = {
+  2, 2, 4,         2, 2, 4,             2, 2, 3, 1,       8,
+  2, 2, 3, 1,      2, 2, 2, 1, 1,       2, 2, 2, 2,       4, 4,
+  2, 2, 4,         2, 2, 4,             2, 2, 3, 1,       8,
+  2, 2, 3, 1,      2, 2, 2, 1, 1,       2, 2, 2, 2,       8
+};
+
+const int NOTE_COUNT = sizeof(MELODY) / sizeof(MELODY[0]);
+
+// Song state
+bool playing = false;
+int noteIndex = 0;
+unsigned long songStart = 0;
+unsigned long noteStart = 0;
+unsigned long noteDuration = 0;
+unsigned long lastDetection = 0;
+
+// Fireplace state, one entry per white LED
+int level[WHITE_COUNT];               // current brightness
+int target[WHITE_COUNT];              // brightness it is drifting toward
+unsigned long onTime[WHITE_COUNT];    // microseconds on in each dimming cycle
+unsigned long lastStep = 0;
+unsigned long cycleStart = 0;
+
+void setReds(bool on) {
+  for (int i = 0; i < RED_COUNT; i++) {
+    digitalWrite(RED_PINS[i], on ? HIGH : LOW);
+  }
+}
+
+void whitesOff() {
+  for (int i = 0; i < WHITE_COUNT; i++) {
+    digitalWrite(WHITE_PINS[i], LOW);
+  }
+}
+
+
+void flickerWhites() {
+  // Drift each LED toward a random brightness, changing its mind now and then
+  if (millis() - lastStep >= FIRE_STEP_MS) {
+    lastStep = millis();
+    for (int i = 0; i < WHITE_COUNT; i++) {
+      if (abs(target[i] - level[i]) < 8 || random(10) == 0) {
+        target[i] = random(FIRE_MIN, FIRE_MAX + 1);
+      }
+      level[i] += (target[i] - level[i]) / 4;
+            onTime[i] = (unsigned long)level[i] * level[i] * PWM_PERIOD_US / 65536UL;
+    }
+  }
+
+  
+  if (micros() - cycleStart >= PWM_PERIOD_US) {
+    cycleStart = micros();
+  }
+  unsigned long position = micros() - cycleStart;
+  for (int i = 0; i < WHITE_COUNT; i++) {
+    digitalWrite(WHITE_PINS[i], position < onTime[i] ? HIGH : LOW);
+  }
+}
+
+void startNote() {
+  noteStart = millis();
+  noteDuration = LENGTHS[noteIndex] * EIGHTH_MS;
+
+  // Sound for 90% of the note so repeated notes stay separate
+  tone(BUZZER_PIN, MELODY[noteIndex], noteDuration * 9 / 10);
+}
+
+void startSong() {
+  playing = true;
+  songStart = millis();
+  noteIndex = 0;
+  whitesOff();
+  startNote();
+}
+
+void stopSong() {
+  playing = false;
+  noTone(BUZZER_PIN);
+  setReds(false);
+}
+
+void setup() {
+  Serial.begin(9600);  // must match the baud rate in Processing
+
+  for (int i = 0; i < RED_COUNT; i++) {
+    pinMode(RED_PINS[i], OUTPUT);
+  }
+  for (int i = 0; i < WHITE_COUNT; i++) {
+    pinMode(WHITE_PINS[i], OUTPUT);
+  }
+  pinMode(BUZZER_PIN, OUTPUT);
+  stopSong();
+}
+
+void loop() {
+  while (Serial.available() > 0) {
+    if (Serial.read() == '1') {
+      lastDetection = millis();
+      if (!playing) startSong();
+    }
+  }
+
+  if (playing && millis() - lastDetection > HOLD_MS) {
+    stopSong();   // red gone, or Processing stopped
+  }
+
+  if (!playing) {
+    flickerWhites();
+    return;
+  }
+
+  if (millis() - noteStart >= noteDuration) {
+    noteIndex = (noteIndex + 1) % NOTE_COUNT;  // loops back after the last note
+    startNote();
+  }
+
+  setReds((millis() - songStart) / FLASH_MS % 2 == 0);
+}
